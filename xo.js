@@ -1,4 +1,4 @@
-﻿/*!
+/*!
  * Copyright (c) 2019-2024 Uriel M. Gomez R., Panax Information Technologies
  * Released under the MIT License.
  *
@@ -5382,11 +5382,76 @@ Object.defineProperty(xover.stores, 'clear', {
     writable: false, enumerable: false, configurable: false
 });
 
-xover.modernize = async function (targetWindow) {
+// Capture the framework URL while xo.js is executing, before an async load or iframe.
+const xoverScript = document.currentScript || [...document.scripts].reverse().find(script => /(^|\/)xo(?:\.min)?\.js(?:\?|$)/.test(script.src));
+const xoverScriptURL = xoverScript && xoverScript.src;
+const xoverScriptNonce = xoverScript && xoverScript.nonce;
+const modernizingWindows = new WeakMap();
+
+function supportsXSLT(targetWindow) {
+	try {
+		const parser = new targetWindow.DOMParser();
+		const processor = new targetWindow.XSLTProcessor();
+		const xml = parser.parseFromString('<test/>', 'application/xml');
+		processor.importStylesheet(parser.parseFromString('<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0"><xsl:param name="value"/><xsl:template match="/"><ok value="{$value}"/></xsl:template></xsl:stylesheet>', 'application/xml'));
+		processor.setParameter(null, 'value', 'ready');
+		if (processor.transformToDocument(xml)?.documentElement?.getAttribute('value') === 'ready'
+			&& processor.transformToFragment(xml, targetWindow.document)?.querySelector('ok')?.getAttribute('value') === 'ready') return true;
+	} catch (_) { /* Missing, disabled or broken native XSLT. */ }
+	return false;
+}
+
+function ensureXSLT(targetWindow) {
+	// The bootstrap may already be running, for example in a public XML page.
+	if (targetWindow.xoverXsltReady) return targetWindow.xoverXsltReady.then(() => {
+		if (!supportsXSLT(targetWindow)) throw new Error('XOver: XSLT polyfill is not functional');
+	});
+	if (supportsXSLT(targetWindow)) return;
+	return new Promise((resolve, reject) => {
+		let script;
+		let settled = false;
+		const timer = setTimeout(() => finish(new Error('XOver: XSLT initialization timed out')), 35000);
+		function finish(error) {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			if (script) script.onload = script.onerror = null;
+			if (error) reject(error); else resolve();
+		}
+		try {
+			if (!xoverScriptURL) throw new Error('XOver: cannot locate xo.js to load the local XSLT polyfill');
+			const document = targetWindow.document;
+			script = document.createElementNS('http://www.w3.org/1999/xhtml', 'script');
+			script.src = new URL('polyfills/xslt.js', xoverScriptURL).href;
+			script.charset = 'utf-8';
+			script.setAttribute('data-autoload', 'false');
+			if (xoverScriptNonce) script.nonce = xoverScriptNonce;
+			script.onerror = () => finish(new Error(`XOver: unable to load XSLT bootstrap: ${script.src}`));
+			script.onload = () => {
+				if (!targetWindow.xoverXsltReady) return finish(new Error('XOver: XSLT bootstrap did not initialize'));
+				Promise.resolve(targetWindow.xoverXsltReady).then(() => {
+					if (!supportsXSLT(targetWindow)) throw new Error('XOver: XSLT polyfill is not functional');
+				}).then(() => finish(), finish);
+			};
+			(document.head || document.documentElement).appendChild(script);
+		} catch (error) { finish(error); }
+	});
+}
+
+xover.modernize = function (targetWindow) {
+	targetWindow = targetWindow || (toString.call(this) == '[object Window]' ? this : window);
+	if (!modernizingWindows.has(targetWindow)) {
+		modernizingWindows.set(targetWindow, modernizeWindow(targetWindow));
+	}
+	return modernizingWindows.get(targetWindow);
+};
+
+async function modernizeWindow(targetWindow) {
     try {
-        targetWindow = targetWindow || toString.call(this) == '[object Window]' ? this : window;
-        if (targetWindow.modernized) return;
-        targetWindow.modernized = 'modernizing'
+        if (targetWindow.modernized === true) return;
+        targetWindow.modernized = 'modernizing';
+        const xsltReady = ensureXSLT(targetWindow);
+        let xsltExtensionsReady;
         with (targetWindow) {
             Attr.value = Attr.value || Object.getOwnPropertyDescriptor(Attr.prototype, 'value');
 
@@ -9151,93 +9216,96 @@ xover.modernize = async function (targetWindow) {
                     }
                 }
 
-                XSLTProcessor.importStylesheet = XSLTProcessor.importStylesheet || XSLTProcessor.prototype.importStylesheet;
-                XSLTProcessor.prototype.importStylesheet = function (style) {
-                    if (!this.stylesheet) {//!Object.hasOwnProperty(this, "params")) {
-                        Object.defineProperty(this, "stylesheet", {
-                            value: style,
-                            writable: false,
-                            enumerable: true,
-                            configurable: false
-                        })
+                const extendXSLTProcessor = function () {
+                    XSLTProcessor.importStylesheet = XSLTProcessor.importStylesheet || XSLTProcessor.prototype.importStylesheet;
+                    XSLTProcessor.prototype.importStylesheet = function (style) {
+                        if (!this.stylesheet) {//!Object.hasOwnProperty(this, "params")) {
+                            Object.defineProperty(this, "stylesheet", {
+                                value: style,
+                                writable: false,
+                                enumerable: true,
+                                configurable: false
+                            })
+                        }
+                        return XSLTProcessor.importStylesheet.call(this, style);
                     }
-                    return XSLTProcessor.importStylesheet.call(this, style);
-                }
 
-                XSLTProcessor.setParameter = XSLTProcessor.setParameter || XSLTProcessor.prototype.setParameter;
-                XSLTProcessor.prototype.setParameter = function (namespaceURI, localName, value) {
-                    if (!this.params) {//!Object.hasOwnProperty(this, "params")) {
-                        Object.defineProperty(this, "params", {
-                            value: new Map(),
-                            writable: false,
-                            enumerable: true,
-                            configurable: false
-                        })
+                    XSLTProcessor.setParameter = XSLTProcessor.setParameter || XSLTProcessor.prototype.setParameter;
+                    XSLTProcessor.prototype.setParameter = function (namespaceURI, localName, value) {
+                        if (!this.params) {//!Object.hasOwnProperty(this, "params")) {
+                            Object.defineProperty(this, "params", {
+                                value: new Map(),
+                                writable: false,
+                                enumerable: true,
+                                configurable: false
+                            })
+                        }
+                        this.params.set(`${namespaceURI ? `{namespaceURI}` : ''}${localName}`, value);
+                        XSLTProcessor.setParameter.call(this, namespaceURI, localName, value);
                     }
-                    this.params.set(`${namespaceURI ? `{namespaceURI}` : ''}${localName}`, value);
-                    XSLTProcessor.setParameter.call(this, namespaceURI, localName, value);
-                }
 
-                let transform_worker, transform_readyPromise;
-                let transform_nextId = 1;
-                const pending_transforms = new Map();
-                XSLTProcessor.prototype.asyncTransform = async function (xmlDoc, xslDoc) {
-                    // 1) pull out and rekey your params
-                    const rawParams = this.processor?.params || new Map();
-                    const params = Object.fromEntries(rawParams);
-                    for (let key of Object.keys(params)) {
-                        if (key.includes(':')) {
-                            let [prefix, local] = key.split(':');
-                            let ns = xslDoc.resolveNS(prefix) || xover.spaces[prefix];
-                            if (ns) {
-                                params[`{${ns}}${local}`] = params[key];
-                                delete params[key];
+                    let transform_worker, transform_readyPromise;
+                    let transform_nextId = 1;
+                    const pending_transforms = new Map();
+                    XSLTProcessor.prototype.asyncTransform = async function (xmlDoc, xslDoc) {
+                        // 1) pull out and rekey your params
+                        const rawParams = this.processor?.params || new Map();
+                        const params = Object.fromEntries(rawParams);
+                        for (let key of Object.keys(params)) {
+                            if (key.includes(':')) {
+                                let [prefix, local] = key.split(':');
+                                let ns = xslDoc.resolveNS(prefix) || xover.spaces[prefix];
+                                if (ns) {
+                                    params[`{${ns}}${local}`] = params[key];
+                                    delete params[key];
+                                }
                             }
                         }
-                    }
 
-                    // stringify inputs
-                    const xml = `${xmlDoc}`;
-                    const xsl = `${xslDoc}`;
+                        // stringify inputs
+                        const xml = `${xmlDoc}`;
+                        const xsl = `${xslDoc}`;
 
-                    // 2) lazy-init the worker
-                    if (!transform_worker) {
-                        transform_worker = new Worker('./wasm/transform-worker.js', { type: 'module' });
+                        // 2) lazy-init the worker
+                        if (!transform_worker) {
+                            transform_worker = new Worker('./wasm/transform-worker.js', { type: 'module' });
 
-                        // if it ever errors, blow it away so next call will re-init
-                        transform_worker.addEventListener('error', () => {
-                            transform_worker.terminate();
-                            transform_worker = null;
-                            transform_readyPromise = null;
-                        });
-
-                        // resolve when the dotnet runtime is ready
-                        transform_readyPromise = new Promise(resolve => {
-                            transform_worker.addEventListener('message', ({ data }) => {
-                                if (data.ready) {
-                                    resolve();
-                                }
-                                else if (data.id && pending_transforms.has(data.id)) {
-                                    const { resolve: res, reject: rej } = pending_transforms.get(data.id);
-                                    pending_transforms.delete(data.id);
-                                    data.error ? rej(new Error(data.error)) : res(data.result);
-                                }
+                            // if it ever errors, blow it away so next call will re-init
+                            transform_worker.addEventListener('error', () => {
+                                transform_worker.terminate();
+                                transform_worker = null;
+                                transform_readyPromise = null;
                             });
-                        });
+
+                            // resolve when the dotnet runtime is ready
+                            transform_readyPromise = new Promise(resolve => {
+                                transform_worker.addEventListener('message', ({ data }) => {
+                                    if (data.ready) {
+                                        resolve();
+                                    }
+                                    else if (data.id && pending_transforms.has(data.id)) {
+                                        const { resolve: res, reject: rej } = pending_transforms.get(data.id);
+                                        pending_transforms.delete(data.id);
+                                        data.error ? rej(new Error(data.error)) : res(data.result);
+                                    }
+                                });
+                            });
+                        }
+
+                        // 3) wait for runtime
+                        await transform_readyPromise;
+
+                        // 4) fire off this transform
+                        const id = transform_nextId++;
+                        const resultP = new Promise((res, rej) => pending_transforms.set(id, { resolve: res, reject: rej }));
+                        transform_worker.postMessage({ id, xml, xsl, params });
+
+                        // 5) wait & parse
+                        const resultXml = await resultP;
+                        return xover.xml.createDocument(resultXml);
                     }
-
-                    // 3) wait for runtime
-                    await transform_readyPromise;
-
-                    // 4) fire off this transform
-                    const id = transform_nextId++;
-                    const resultP = new Promise((res, rej) => pending_transforms.set(id, { resolve: res, reject: rej }));
-                    transform_worker.postMessage({ id, xml, xsl, params });
-
-                    // 5) wait & parse
-                    const resultXml = await resultP;
-                    return xover.xml.createDocument(resultXml);
-                }
+                };
+                xsltExtensionsReady = xsltReady ? xsltReady.then(extendXSLTProcessor) : extendXSLTProcessor();
 
                 ProcessingInstruction.prototype.replaceBy = function (new_element) {
                     if (new_element !== this) {
@@ -10803,10 +10871,12 @@ xover.modernize = async function (targetWindow) {
                 }
             }
 
+            if (xsltExtensionsReady) await xsltExtensionsReady;
             targetWindow.modernized = true;
         }
     } catch (e) {
-        throw (e)
+        targetWindow.modernized = false;
+        throw e;
     } finally {
         if (targetWindow !== top.window) {
             xover.listener.on.call(targetWindow)
