@@ -3105,6 +3105,7 @@ Object.defineProperty(xover.Manifest.prototype, 'getSourceKeys', {
 	writable: true, enumerable: false, configurable: false
 });
 
+const originBoundContinuations = new WeakSet();
 Object.defineProperty(xover.Manifest.prototype, 'getSettings', {
 	value: function (input, ...config_names) { //returns array of values if config_name is sent otherwise returns entries
 		if (this instanceof xover.Manifest && !Object.entries(this.settings || {}).length) return [];
@@ -3118,6 +3119,9 @@ Object.defineProperty(xover.Manifest.prototype, 'getSettings', {
 		}
 		let settings = Object.entries(this.settings || xover.manifest.settings || {}).filter(([full_key, value]) => full_key.split(/\|\|/g).some(key => {
 			try {
+				// An external link may use settings explicitly declared for its origin.
+				// Host-independent rules such as "~.asp" belong to the originating app.
+				if (originBoundContinuations.has(url) && (!/^https?:\/\//i.test(key) || new URL(key).origin !== url.origin)) return false;
 					const tag_wildcard = key.match(/^#?([^:]+):\*$/);
 					if (tag_wildcard) {
 						return [...tags].some(tag =>
@@ -6098,6 +6102,7 @@ Object.defineProperty(xover.URL.prototype, 'relativeTo', {
 Object.defineProperty(xover.URL.prototype, 'clone', {
 	value: function (settings = {}) {
 		let clone = new xover.URL(this.href);
+		if (originBoundContinuations.has(this)) originBoundContinuations.add(clone);
 		let inherited_settings = {};
 		for (let prop of ['method', 'headers', 'body', 'mode', 'credentials', 'cache', 'redirect', 'referrer', 'integrity', 'keepalive', 'signal']) {
 			let value = this.settings?.[prop];
@@ -14177,7 +14182,14 @@ xover.Request = function (request, ...args) {
 						else query.set(parameter, value);
 					}
 					// The current source parameters override the manifest defaults.
-					for (const [parameter, value] of searchParams) query.set(parameter, value);
+					for (const parameter of new Set(searchParams.keys())) {
+						if (parameter.startsWith('^')) {
+							routeHeaders.set(parameter.slice(1), searchParams.get(parameter));
+						} else {
+							query.delete(parameter);
+							for (const value of searchParams.getAll(parameter)) query.append(parameter, value);
+						}
+					}
 					const delegatedArgs = [query, ...(requestBody ? [requestBody] : []), ...args];
 					const method = routeMatch[1];
 					if (method || [...routeHeaders].length) {
@@ -15128,6 +15140,97 @@ xover.fetch = async function (request, ...args) {
 	return request.fetch.call(this, ...args)
 }
 
+// Continuations belong to a position in the model, independent of navigation.
+const continuationOrigins = new WeakMap();
+{
+	const pending = new WeakMap();
+	xover.loadContinuation = async function (marker, select, options) {
+		const merge = options?.merge === true;
+		if (!(marker instanceof Comment) || !marker.parentElement || !marker.isConnected || marker.ownerDocument.contentType === 'text/html') {
+			throw new TypeError('Expected a comment inside an XML document');
+		}
+		if (pending.has(marker)) return pending.get(marker);
+		const parent = marker.parentNode;
+		const reference = marker.data.trim();
+		const queryIndex = reference.indexOf('?');
+		let url, params;
+		if (reference.startsWith('?')) {
+			let node = marker;
+			while (node && !continuationOrigins.has(node)) node = node.parentNode;
+			const base = node ? continuationOrigins.get(node) : marker.ownerDocument.url;
+			if (!base) throw new TypeError('A relative continuation requires a source URL');
+			url = typeof base.clone === 'function' ? base.clone() : new xover.URL(base.href || base);
+			params = new URLSearchParams(reference);
+		} else if (reference.startsWith('#')) {
+			const tag = queryIndex < 0 ? reference : reference.slice(0, queryIndex);
+			url = xover.sources[tag].source.url.clone();
+			params = new URLSearchParams(queryIndex < 0 ? '' : reference.slice(queryIndex));
+		} else {
+			const absolute = new URL(reference);
+			if (!['http:', 'https:'].includes(absolute.protocol)) throw new TypeError('Expected an HTTP(S) continuation URL');
+			params = absolute.searchParams;
+			url = new xover.URL(absolute.href);
+			if (url.origin !== location.origin) originBoundContinuations.add(url);
+		}
+		// Request normalizes parameters after a logical hash. The URL already
+		// contains them; keeping the old suffix would overwrite this request's edits.
+		if (url.hash.includes('?')) url.hash = url.hash.split('?')[0];
+		// Direct HTTP requests transmit ^parameters as headers. Delegated stores
+		// carry them through the logical URL until the manifest resolves the endpoint.
+		for (const key of new Set(params.keys())) {
+			url.searchParams.delete(key);
+			if (key.startsWith('^') && !url.fn) url.settings.headers.set(key.slice(1), params.get(key));
+			else for (const value of params.getAll(key)) url.searchParams.append(key, value);
+		}
+		const load = Promise.resolve().then(async () => {
+			const context = xover.xml.createDocument();
+			const request = url.request.call(context);
+			const trackers = [...(options?.trackers ?? [])];
+			const trackedRequests = new Set();
+			const attachTrackers = fetchRequest => {
+				trackedRequests.add(fetchRequest);
+				for (const tracker of trackers) fetchRequest.trackers.add(tracker);
+			};
+			const trackDelegatedRequest = ({ detail }) => {
+				if (detail?.target === context) attachTrackers(detail.request);
+			};
+			if (trackers.length) {
+				attachTrackers(request);
+				window.addEventListener('beforeFetch', trackDelegatedRequest);
+			}
+			try {
+				// Keep the marker intact on network errors and while a request is suspended.
+				const xml = await request.fetch.call(context, url.protocol === 'local:' ? undefined : { cache: 'no-store' });
+				if (!(xml instanceof Document) || !xml.documentElement || xml.contentType === 'text/html') throw new TypeError('Expected an XML document');
+				const content = select ? await select(xml, marker) : xml.documentElement;
+				if (marker.parentNode !== parent || !marker.isConnected || marker.data.trim() !== reference) {
+					throw new DOMException('The continuation changed during its request', 'AbortError');
+				}
+				if (!(content instanceof Element || content instanceof DocumentFragment)) throw new TypeError('Expected an element or document fragment');
+				if (merge) {
+					xover.xml.combine(parent, content, { merge: true, before: marker, origin: url });
+					marker.remove();
+				} else {
+					for (const child of content instanceof DocumentFragment ? content.childNodes : [content]) continuationOrigins.set(child, url);
+					marker.replaceWith(content);
+				}
+				return parent;
+			} finally {
+				if (trackers.length) {
+					window.removeEventListener('beforeFetch', trackDelegatedRequest);
+					for (const tracked of trackedRequests) {
+						for (const tracker of trackers) tracked.trackers.delete(tracker);
+					}
+				}
+				xover.requests.delete(context);
+				url.requests.delete(context);
+			}
+		}).finally(() => pending.delete(marker));
+		pending.set(marker, load);
+		return load;
+	};
+}
+
 xover.fetch.from = async function () {
 	let response = await xover.fetch.apply(this, arguments);
 	return response.body;
@@ -16014,7 +16117,80 @@ xover.dom.createXMLView = function (target, source) {
 	return rendered_target;
 }
 
-xover.xml.combine = function (target, new_node) {
+function planXMLRecordMerge(target, incoming, before, origin, edits) {
+	if (!(target instanceof Element && incoming instanceof Element) || target.ownerDocument.contentType === 'text/html' ||
+		target.localName !== incoming.localName || target.namespaceURI !== incoming.namespaceURI) {
+		throw new TypeError('Expected matching XML elements for a partial merge');
+	}
+	if (before && before.parentNode !== target) throw new TypeError('Insertion point belongs to another record');
+	const id = el => el.getAttributeNS(xover.spaces.xml, 'id') || el.getAttribute('id');
+	for (const ns of [null, xover.spaces.xml]) {
+		const previous = target.getAttributeNS(ns, 'id'), next = incoming.getAttributeNS(ns, 'id');
+		if (previous && next && previous !== next) throw new TypeError('Cannot merge records with different IDs');
+	}
+	const insert = (node, anchor) => {
+		const copy = target.ownerDocument.importNode(node, true);
+		if (origin) continuationOrigins.set(copy, origin);
+		edits.push(() => target.insertBefore(copy, anchor));
+	};
+	for (const attr of incoming.attributes) {
+		if (attr.namespaceURI === xover.spaces.xo && attr.localName === 'id') continue;
+		if (target.getAttributeNS(attr.namespaceURI, attr.localName) !== attr.value) edits.push(() => target.setAttributeNS(attr.namespaceURI, attr.name, attr.value));
+	}
+	const name = el => (el.namespaceURI || '') + '|' + el.localName;
+	const groups = new Map();
+	for (const child of target.children) {
+		const key = name(child);
+		if (!groups.has(key)) groups.set(key, { keyed: new Map(), plain: [] });
+		const group = groups.get(key);
+		if (id(child)) group.keyed.set(id(child), group.keyed.has(id(child)) ? null : child);
+		else group.plain.push(child);
+	}
+	const incomingPlain = new Map();
+	const incomingKeys = new Set();
+	for (const child of incoming.children) {
+		const key = name(child);
+		if (id(child)) {
+			const childKey = JSON.stringify([key, id(child)]);
+			if (incomingKeys.has(childKey)) throw new TypeError('Ambiguous child record ID');
+			incomingKeys.add(childKey);
+			continue;
+		}
+		if (!incomingPlain.has(key)) incomingPlain.set(key, []);
+		incomingPlain.get(key).push(child);
+	}
+	for (const child of incoming.children) {
+		const key = name(child), group = groups.get(key);
+		if (id(child)) {
+			const existing = group?.keyed.get(id(child));
+			if (existing === null) throw new TypeError('Ambiguous child record ID');
+			if (existing) planXMLRecordMerge(existing, child, null, origin, edits);
+			else insert(child, before);
+		} else if (incomingPlain.has(key)) {
+			const old = group?.plain || [];
+			for (const item of incomingPlain.get(key)) insert(item, old[0] || before);
+			for (const item of old) edits.push(() => item.remove());
+			incomingPlain.delete(key);
+		}
+	}
+	// Scalar values replace previous text. Element-only indentation is incidental.
+	const textNodes = [...incoming.childNodes].filter(node => node instanceof Text);
+	if (!incoming.childElementCount && textNodes.length) {
+		for (const node of [...target.childNodes]) if (node instanceof Text) edits.push(() => node.remove());
+		for (const node of textNodes) insert(node, before);
+	}
+	for (const node of incoming.childNodes) {
+		if (node instanceof Comment && ![...target.childNodes].some(old => old !== before && old instanceof Comment && old.data === node.data)) insert(node, before);
+	}
+}
+
+xover.xml.combine = function (target, new_node, options) {
+	if (options?.merge === true) {
+		const edits = [];
+		planXMLRecordMerge(target, new_node, options.before || null, options.origin, edits);
+		for (const apply of edits) apply();
+		return target;
+	}
 	if (new_node?.nodeType === Node.ATTRIBUTE_NODE) {
 		const element = target.ownerElement || target;
 		const rule = element.getAttributeNode('xo-swap-' + new_node.name) || new_node;
@@ -20187,3 +20363,67 @@ xo.listener.on(`versionChange`, function (onAccept) {
 		onAccept(); // Triggers SKIP_WAITING
 	}
 })
+
+
+// A site can set site.seedLoading to its loading stylesheet in the manifest.
+;(() => {
+	const pending = new Map();
+	let host;
+	let timer;
+
+	function update() {
+		const seed = xover.stores.seed?.document;
+		for (const [request, target] of pending) {
+			if (target === seed) continue;
+			request.trackers.delete(host);
+			pending.delete(request);
+		}
+		if (!pending.size) {
+			clearTimeout(timer);
+			timer = undefined;
+			host?.remove();
+			host = undefined;
+		}
+	}
+
+	function finish(request) {
+		if (!pending.delete(request)) return;
+		request.trackers.delete(host);
+		update();
+	}
+
+	xover.listener.on('beforeFetch', function ({ request, target }) {
+		const href = xover.manifest.site.seedLoading;
+		if (!href || !document.body || target?.nodeType !== Node.DOCUMENT_NODE ||
+			target !== xover.stores.seed?.document || pending.has(request)) return;
+
+		pending.set(request, target);
+		const cleanup = () => finish(request);
+		void request.fetching?.then(cleanup, cleanup);
+		if (host) request.trackers.add(host);
+		if (host || timer !== undefined) return;
+
+		timer = setTimeout(async () => {
+			timer = undefined;
+			update();
+			if (!pending.size) return;
+
+			const container = document.createElement('div');
+			container.className = 'xo-seed-loading';
+			const mount = container.appendChild(document.createElement('div'));
+			host = document.body.appendChild(container);
+			for (const tracked of pending.keys()) tracked.trackers.add(container);
+			try {
+				await xover.xml.createDocument('<loading/>').render({ href, target: mount });
+			} catch (error) {
+				for (const tracked of pending.keys()) tracked.trackers.delete(container);
+				container.remove();
+				if (host === container) host = undefined;
+				console.error('XOver seed loading:', error);
+			}
+		}, 150);
+	});
+
+	xover.listener.on(['success', 'failure', 'abort'], ({ request }) => finish(request));
+	xover.listener.on('hashchange', () => { if (pending.size) update(); });
+})();
