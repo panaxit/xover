@@ -1237,6 +1237,7 @@ xover.init.customComponents = async function (target = document) {
             class ${class_name} extends HTMLElement {
                 #adoptedStyleSheets = new CSSStyleSheet();
                 #initialChildNodes = document.createDocumentFragment();
+                #defaultSlotNodes = [];
                 #statusNodes = document.createDocumentFragment();
                 #parts = {};
                 #template = xover.sources["${component_name}"];
@@ -1439,7 +1440,9 @@ xover.init.customComponents = async function (target = document) {
                                     }
                                 }
                             } else if (!slot.attributes.length) {
-                                slot.replaceWith(...[...this.initialChildNodes.childNodes].filter(el => !el.attributes || !el.hasAttribute("slot")))
+                                const nodes = [...this.initialChildNodes.childNodes].filter(el => !el.attributes || !el.hasAttribute("slot"));
+                                slot.replaceWith(...nodes);
+                                this.#defaultSlotNodes = nodes;
                             }
                         }
                     }
@@ -1503,6 +1506,13 @@ xover.init.customComponents = async function (target = document) {
                 }
                 set value(input) {
                     this._value = input;
+                }
+
+                get defaultSlotContent() {
+                    return {
+                        declared: [...this.#initialChildNodes.childNodes],
+                        rendered: [...this.#defaultSlotNodes]
+                    };
                 }
 
                 get initialChildNodes() {
@@ -4076,6 +4086,7 @@ Object.defineProperty(xover.site, 'stylesheets', {
 });
 
 xover.sections = new Set();
+const active_store_views = new WeakMap();
 Object.defineProperty(xover.site, 'sections', {
 	get() {
 		let sections = new Proxy(Array.from(xover.sections), {
@@ -4320,18 +4331,8 @@ Object.defineProperty(xover.site, 'active', {
 		const changed = history.state.active === undefined ? true : xover.stores[tag] !== xover.stores.active;
 		history.state.active = tag;
 		if (changed) {
-			let active_store = xover.stores.active;
-			const sections = [...xover.sections].filter(el => active_store.contains(el.store));
-			if (sections.length) {
-				for (const section of sections) {
-					if (section.initialChildNodes) {
-						section.replaceContent(section.initialChildNodes || [])
-					}
-					section.render()
-				}
-			} else {
-				xover.stores.active.render()
-			}
+			// The store renders both its own view and the sections bound to it.
+			xover.stores.active.render();
 		}
 		/*
 		let store = xover.stores[tag];
@@ -4446,6 +4447,38 @@ xover.xml.isPlaceholder = function (node) {
 	return !!(node && node.nodeType === Node.ELEMENT_NODE
 		&& node.localName === "slot" && node.classList.contains("placeholder"));
 }
+xover.xml.getSlotAttributeDifferences = function (host, declared, rendered, incoming) {
+	if (declared.length !== incoming.length || declared.length !== rendered.length) return;
+	const changes = [];
+	const compare = (before, after, node) => {
+		if (Node.prototype.isEqualNode.call(before, after)) return true;
+		if (before.nodeType !== Node.ELEMENT_NODE
+			|| before.localName !== after.localName || before.localName !== node?.localName
+			|| before.namespaceURI !== after.namespaceURI || before.namespaceURI !== node.namespaceURI
+			|| before.childNodes.length !== after.childNodes.length || before.childNodes.length !== node.childNodes.length
+			|| node.hasAttribute("xo-static") || xover.references.isSection(node)
+			|| instanceOf.call(node, CustomElement)
+			|| (after.getAttribute("xo-swap") || '').split(/\s+/).includes("self::*")) return false;
+
+		const names = new Set([...before.attributes, ...after.attributes].map(attr => attr.name));
+		for (const name of names) {
+			const previous = before.getAttributeNode(name);
+			const next = after.getAttributeNode(name);
+			if (previous?.value === next?.value) continue;
+			if (name.startsWith("xo-") || ["id", "name", "type", "slot", "is", "class", "style"].includes(name)
+				|| (next || previous).namespaceURI) return false;
+
+			const live = node.getAttributeNode(name);
+			if (!next && !live) return false;
+			const change = new Map([[live || node, next || after]]);
+			change.declaration = previous || before;
+			changes.push(change);
+		}
+		return [...before.childNodes].every((child, index) => compare(child, after.childNodes[index], node.childNodes[index]));
+	};
+	if (declared.every((node, index) => host.contains(rendered[index]) && compare(node, incoming[index], rendered[index]))) return changes;
+};
+
 xover.xml.getDifferences = function (node1, node2, composed = false) {
 	const all_differences = [];
 	// A template describes the contents of its existing host.  It must reach
@@ -4453,6 +4486,24 @@ xover.xml.getDifferences = function (node1, node2, composed = false) {
 	if (!instanceOf.call(node2, HTMLTemplateElement) && xover.references.scopeChanged(node1, node2)) return [new Map([[node1, node2]])];
 	if (this === xover.xml && node1.nodeType === Node.ELEMENT_NODE && node1.hasAttribute("xo-stylesheet")) {
 		return all_differences;
+	}
+	// Compare a component invocation against its declared inputs. Its live
+	// children include the composed template and runtime state.
+	if (instanceOf.call(node1, CustomElement)
+		&& node1.localName === node2.localName
+		&& node1.stamp === node2.stamp
+		&& !(node2.getAttribute("xo-swap") || '').split(/\s+/).includes("self::*")
+		&& node1.attributes.length === node2.attributes.length
+		&& [...node1.attributes].every(attr => attr.isEqualNode(node2.getAttributeNodeNS(attr.namespaceURI, attr.localName)))) {
+		const current = node1.initialChildNodes;
+		const incoming = (node2.initialChildNodes || node2).childNodes;
+		if (current && current.childNodes.length === incoming.length
+			&& [...current.childNodes].every((child, index) => Node.prototype.isEqualNode.call(child, incoming[index]))) {
+			return all_differences;
+		}
+		const slot = node1.defaultSlotContent;
+		const projectedChanges = slot && xover.xml.getSlotAttributeDifferences(node1, slot.declared, slot.rendered, incoming);
+		if (projectedChanges) return projectedChanges;
 	}
 	if (node1.isEqualNode(node2)) {
 		if (node1.shadowRoot && node2.shadowRoot && !node1.shadowRoot.isEqualNode(node2.shadowRoot)) {
@@ -12277,6 +12328,7 @@ async function modernizeWindow(targetWindow) {
 
 				let section_renderer_handler = async function () {
 					await xover.ready;
+					let render_store;
 					xover.manager.render.set(this, xover.manager.render.get(this) || xover.delay(1).then(async () => {
 						const target = this; //TODO: Revisar si esta lógica va aquí o en el render/combine
 						// Mutations can discover a child section while its enclosing section is
@@ -12295,7 +12347,8 @@ async function modernizeWindow(targetWindow) {
 						//if (!this.ownerDocument.contains(this)) return;
 						if (!(this.hasAttribute("xo-stylesheet") || this.hasAttribute("xo-source"))) return true;
 						let source_attr = this.getAttributeNode("xo-stylesheet") || this.getAttributeNode("xo-source");
-						let store = await this.store || this.ownerDocument.createComment("ack:no-scope");
+						render_store = await this.store;
+						let store = render_store || this.ownerDocument.createComment("ack:no-scope");
 						let source = source_attr && xover.sources[source_attr.value] || store;
 						store && await store.ready;
 						source && await source.ready;
@@ -12381,6 +12434,10 @@ async function modernizeWindow(targetWindow) {
 						return Promise.reject(e)
 					}).finally(async () => {
 						xover.manager.render.delete(this);
+						// A navigation may have requested this section while its previous render was still running.
+						if (render_store && this.isConnected && this.matches('[xo-source="active"],[xo-store="active"]') && this.store !== render_store) {
+							void this.render();
+						}
 					}));
 					return xover.manager.render.get(this);
 				}
@@ -12610,6 +12667,8 @@ async function modernizeWindow(targetWindow) {
 									: configured_target && configured_target.nodeType === Node.ELEMENT_NODE ? configured_target
 										: typeof (configured_target) === 'string' && configured_target || 'body';
 								let target = stylesheet_target && stylesheet_target.nodeType === Node.ELEMENT_NODE ? stylesheet_target : null;
+								const isCurrentStore = () => !(stylesheet.activeView || stylesheet.activeSection) || xover.stores.active === store;
+								if (!isCurrentStore()) continue;
 
 								if ((xsl || {}).nodeType === Node.DOCUMENT_NODE) { //TODO: Is there any chance that xsl is not a document?
 									await xsl.ready;
@@ -12727,7 +12786,7 @@ async function modernizeWindow(targetWindow) {
 								////        setTimeout(async () => {
 								xover.init.customComponents(xsl)
 								if (xsl) {
-									action = xsl.action;
+									action = xsl.action || action;
 									dom = await data.transform(xsl, { target });
 								} else if (instanceOf.call(data.firstElementChild, HTMLElement, SVGElement)) {
 									action = "replace"
@@ -12737,7 +12796,7 @@ async function modernizeWindow(targetWindow) {
 								if (!target.checkVisibility()) {
 									console.warn("Target is not visible");
 								}
-								if (!(dom && dom.nodeType)) continue;
+								if (!(dom && dom.nodeType) || !isCurrentStore()) continue;
 								dom.selectNodes(`//@*[name()="xo:id"]`).remove(); // provisionally removes xo:id attributes
 								dom.selectNodes(`//html:script/@*[name()='xo:id']|//html:style/@*[name()='xo:id']|//html:meta/@*[name()='xo:id']|//html:link/@*[name()='xo:id']`).remove();
 								dom.selectNodes('//@xo-slot[.="" or .="xo:id"]').forEach(el => {
@@ -12796,6 +12855,9 @@ async function modernizeWindow(targetWindow) {
 									//    stylesheet_href && el.setAttributeNode(el.getAttributeNode("xo-stylesheet") || el.createAttributeNS(null, "xo-stylesheet", stylesheet_href));
 									//}
 								}
+								if (!isCurrentStore()) continue;
+								const mount = stylesheet.activeView && configured_target && action !== 'append' ? target : null;
+								let previous_views = [];
 								if (documentElement.nodeType === Node.ELEMENT_NODE) {
 									const legacy_render = documentElement.hasAttribute("xo-stylesheet") || target.hasAttribute && target.hasAttribute("xo-stylesheet");
 
@@ -12847,14 +12909,19 @@ async function modernizeWindow(targetWindow) {
 											return render_document(get_attr_source(storeAttr)) === render_document(scope)
 												&& render_document(get_attr_source(sourceAttr)) === render_document(xsl)
 										})
+										if (mount) {
+											// Views use the same outlet across routes. Leave its other children alone.
+											previous_views = [...mount.children].filter(el => active_store_views.has(el) && active_store_views.get(el) !== store);
+										}
+										const mounted_view = matches[0] || previous_views.shift();
 										let render_attrs = {};
-										if (!matches.length) {
+										if (!mounted_view) {
 											if (xo_source) render_attrs[xo_source.name] = xo_source;
 											if (xo_store && xo_store !== xo_scope) render_attrs[xo_store.name] = xo_store;
 											if (xo_scope) render_attrs[xo_scope.name] = xo_scope;
 										}
-										target = matches[0] || target.appendChild(document.createElement("slot", render_attrs));
-										if (!matches.length) { /*TODO: Revisar este cambio de la IA*/
+										target = mounted_view || target.appendChild(document.createElement("slot", render_attrs));
+										if (!mounted_view) {
 											// The placeholder represents data already being rendered. Resolving
 											// its scope from the URL can create another, empty source document.
 											const placeholder_scope = target.getAttributeNode("xo-scope") || target.getAttributeNode(store_name) || target;
@@ -12928,7 +12995,12 @@ async function modernizeWindow(targetWindow) {
 									}
 								}
 								let old = target.cloneNode(true);
-								target = await xover.dom.combine.call(this, target, dom);
+								if (!isCurrentStore()) continue;
+								target = await xover.dom.combine.call(this, target, dom, isCurrentStore);
+								if (mount && target.parentElement === mount && isCurrentStore()) {
+									active_store_views.set(target, store);
+									for (const view of previous_views) view.remove();
+								}
 								//Object.defineProperty(target, 'scope', { value: this, writable: true, configurable: true, enumerable: true });
 								//target.contextNode = scope;
 
@@ -15943,6 +16015,20 @@ xover.dom.createXMLView = function (target, source) {
 }
 
 xover.xml.combine = function (target, new_node) {
+	if (new_node?.nodeType === Node.ATTRIBUTE_NODE) {
+		const element = target.ownerElement || target;
+		const rule = element.getAttributeNode('xo-swap-' + new_node.name) || new_node;
+		const swap = rule.name === "xo-swap-class"
+			? rule.value.split(/\s+/g).map(value => "." + value)
+			: ["@" + rule.name.replace(/^xo-swap-/, '')];
+		element.applyAttributes(new_node, { swap });
+		return element;
+	}
+	if (target?.nodeType === Node.ATTRIBUTE_NODE && new_node?.nodeType === Node.ELEMENT_NODE && !new_node.hasAttribute(target.name)) {
+		const element = target.ownerElement;
+		element.removeAttribute(target.name);
+		return element;
+	}
 	if (!target) return new_node || document.createComment("ack:empty");
 	if (!new_node) {
 		target.remove && target.remove({ silent: true });
@@ -16297,7 +16383,7 @@ xover.dom.applyScripts = async function (scripts = []) {
 	return Promise.resolve(scripts)
 }
 
-xover.dom.combine = async function (target, new_node) { //TODO: revisar flujo de trasplantes
+xover.dom.combine = async function (target, new_node, isCurrent = () => true) { //TODO: revisar flujo de trasplantes
 	xover.dom.combineGenerations = xover.dom.combineGenerations || new WeakMap();
 	const combine_target = target;
 	const combine_generation = (xover.dom.combineGenerations.get(combine_target) || 0) + 1;
@@ -16305,7 +16391,7 @@ xover.dom.combine = async function (target, new_node) { //TODO: revisar flujo de
 	// A parent combine can move a managed descendant, but it must not invalidate
 	// that descendant's independent render. Only a newer combine for this exact
 	// target supersedes the current operation.
-	const isCurrentCombine = () => xover.dom.combineGenerations.get(combine_target) === combine_generation;
+	const isCurrentCombine = () => isCurrent() && xover.dom.combineGenerations.get(combine_target) === combine_generation;
 	let document = target.ownerDocument || window.document;
 	let source_element = new_node && (
 		new_node.documentElement
@@ -16596,13 +16682,10 @@ xover.dom.combine = async function (target, new_node) { //TODO: revisar flujo de
 			selector = active_element.selector;
 			selection = xover.dom.getCaretPosition(active_element)
 		}
-		if (change.nodeType == Node.ATTRIBUTE_NODE) {
-			let swap = [current.closest('*').getAttributeNode(`xo-swap-${change.name}`) || change].map(attr => (["xo-swap-class"].includes(attr.name)) ? attr.value.split(/\s+/g).map(value => `.${value}`) : `@${attr.name.replace(/^xo-swap-/, '')}`).flat();
-			current.closest("*").applyAttributes(change, { swap })
-		} else if (current.nodeType == Node.ATTRIBUTE_NODE && change.nodeType == Node.ELEMENT_NODE && !change.hasAttribute(current.name)) {
-			////change.closest("*").applyAttributes(current)
-			result = current.parentNode;
-			result.removeAttribute(current.name)
+		if (change.nodeType === Node.ATTRIBUTE_NODE || current.nodeType === Node.ATTRIBUTE_NODE && change.nodeType === Node.ELEMENT_NODE && !change.hasAttribute(current.name)) {
+			const owner = xover.xml.combine(current, change);
+			if (change.nodeType !== Node.ATTRIBUTE_NODE) result = owner;
+			if (changeSet.declaration) xover.xml.combine(changeSet.declaration, change);
 		} else if (document.startViewTransition && document.visibilityState === "visible" && current.isConnected && (current.nodeType === Node.ELEMENT_NODE && current.querySelector("[style*=view-transition-name]") || change.nodeType === Node.ELEMENT_NODE && change.querySelector("[style*=view-transition-name]"))) {
 			(current.closest(`:not(slot)`) || current).querySelectorAll("[style*=view-transition-name][id]").toArray().map(item => [item, change.querySelector(`[id=${item.id}]`)]).filter(([, matched]) => matched).forEach(([curr, matched]) => matched.style.viewTransitionName = curr.style.viewTransitionName);
 			change.querySelectorAll("[style*=view-transition-name][id]").toArray().map(item => [item, current.closest(`:not(slot)`).querySelector(`[id=${item.id}]`)]).filter(([, matched]) => matched).forEach(([curr, matched]) => matched.style.viewTransitionName = curr.style.viewTransitionName);
@@ -17887,16 +17970,15 @@ xover.Store = function (xml, ...args) {
 			target = context.target;
 			let request = context.request;
 
+			const active_view = !target && xover.stores.active === self;
+			const active_section = target?.matches?.('[xo-source="active"],[xo-store="active"]');
 			let render_key = target || self;
 			render_manager.set(render_key, render_manager.get(render_key) || xover.delay(1).then(async () => {
-				//if (xover.stores.seed === self && !xover.site.sections[tag].length) {
-				//    progress = xover.sources['loading.xslt'].render({ action: "append" });
-				//}
-				let active_store = xover.stores.active
 				if (!__document.firstChild) {
 					await self.ready;
 				}
-				if (active_store instanceof xover.Store && active_store === self) {
+				if ((active_view || active_section) && xover.stores.active !== self) return [];
+				if (xover.stores.active === self) {
 					xover.site.hash = self.hash// + self.url.search; // TODO: make sure search part is present in hash
 				}
 				let document = __document//.cloneNode(true);
@@ -17925,6 +18007,7 @@ xover.Store = function (xml, ...args) {
 					stylesheets = [{ target: target || (xover.manifest.getSettings(this, 'target') || [])[0], store: self }];
 					//return xover.site.sections.filter(section => section.store === self).map(section => section.render());
 				}
+				if (active_view || active_section) stylesheets = stylesheets.map(stylesheet => ({ ...stylesheet, activeView: active_view, activeSection: active_section }));
 				let renders = await XMLDocument.prototype.render.call(self, stylesheets);
 				renders = [renders].flat(Infinity);
 				renders = await Promise.all(renders);
