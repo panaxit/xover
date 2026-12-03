@@ -34,6 +34,20 @@ como `id`, `class`, `style` y `xo-*` siguen la comparación general.
 Las secciones, los componentes anidados y los nodos `xo-static`
 también conservan sus propias reglas de actualización.
 
+## Aplicar una fuente envuelta en `<body>`
+
+Una fuente que devuelve un nodo `Text` se guarda en `xover.sources`
+dentro de un `<body>`, porque el texto suelto no puede ser hijo directo
+del documento. Al combinar un `<body>` HTML con un elemento o fragmento,
+`xover.xml.combine` usa los hijos del `<body>` como contenido del destino.
+El destino conserva su identidad y sus atributos aunque cambie el
+`scope`. Si el `<body>` está vacío, se vacía el destino.
+
+Por ejemplo, si `CurrentYear` devuelve `2026`, el texto actualiza el
+contenido de `<label xo-source="CurrentYear">` dentro del pie de página.
+La prueba `tests/body-content.cjs` cubre un cambio de scope, contenido
+mixto y una respuesta vacía.
+
 ## Cargar el detalle desde un comentario del modelo
 
 Un comentario dentro de un elemento puede reservar el lugar donde una

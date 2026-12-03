@@ -16243,6 +16243,12 @@ xover.xml.combine = function (target, new_node, options) {
 		target.remove && target.remove({ silent: true });
 		return target;
 	}
+	// An HTML body is a transport container for the content of the target.
+	if (instanceOf.call(new_node, HTMLBodyElement) &&
+		(target.nodeType === Node.ELEMENT_NODE || target.nodeType === Node.DOCUMENT_FRAGMENT_NODE)) {
+		target.replaceChildren(...new_node.childNodes);
+		return target;
+	}
 	if (!instanceOf.call(new_node, HTMLTemplateElement) && xover.references.scopeChanged(target, new_node)) {
 		xover.xml.getMetaNodes.call(target).forEach(node => node.remove());
 	target.replaceWith(...xover.xml.getMetaNodes.call(new_node), new_node);
@@ -16411,7 +16417,6 @@ xover.xml.combine = function (target, new_node, options) {
 		return new_node
 	} else if (
 		!instanceOf.call(target, ShadowRoot) && (!instanceOf.call(target, HTMLElement) && target.constructor === new_node.constructor || target.nodeName.toLowerCase() == new_node.nodeName.toLowerCase()) && target.id == new_node.id && (target_source || new_source) == (new_source || target_source)
-		|| instanceOf.call(new_node, HTMLBodyElement)
 		|| target.attributes && target.hasAttribute("xo-stylesheet") && target_stylesheet == new_stylesheet
 		|| target.parentNode && target.parentNode.matches(".xo-swap")
 	) {
