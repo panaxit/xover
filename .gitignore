@@ -356,3 +356,4 @@ healthchecksdb
 !/tests/refresh-widget.cjs
 !/tests/link-navigation.cjs
 !/tests/missing-stylesheet.cjs
+!/tests/continuation.cjs
