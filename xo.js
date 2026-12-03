@@ -13028,10 +13028,17 @@ async function modernizeWindow(targetWindow) {
 								}
 								let old = target.cloneNode(true);
 								if (!isCurrentStore()) continue;
-								target = await xover.dom.combine.call(this, target, dom, isCurrentStore);
-								if (mount && target.parentElement === mount && isCurrentStore()) {
+								if (mount && target.parentElement === mount && !active_store_views.has(target)) {
 									active_store_views.set(target, store);
-									for (const view of previous_views) view.remove();
+								}
+								target = await xover.dom.combine.call(this, target, dom, isCurrentStore);
+								if (mount && target.parentElement === mount) {
+									if (isCurrentStore() || !active_store_views.has(target)) active_store_views.set(target, store);
+									if (isCurrentStore()) {
+										for (const view of [...mount.children]) {
+											if (active_store_views.has(view) && active_store_views.get(view) !== store) view.remove();
+										}
+									}
 								}
 								//Object.defineProperty(target, 'scope', { value: this, writable: true, configurable: true, enumerable: true });
 								//target.contextNode = scope;
