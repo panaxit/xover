@@ -122,3 +122,19 @@ ambas pruebas pasan con el polyfill activo.
 acepta una colección de indicadores. Los asocia a la petición lógica
 y a la petición HTTP delegada, y los desasocia al terminar. El consumidor
 puede usar a la vez un indicador junto al detalle y una notificación.
+
+## Aviso de arranque
+
+Para mostrar una vista antes de cargar el manifest, declara su fuente y el ID del destino en el HTML:
+
+```html
+<link rel="xover-startup" href="#preparing" target="preparing-view">
+<template id="preparing"><p>Preparando la aplicación…</p></template>
+<div id="preparing-view"></div>
+```
+
+Puedes declarar varios enlaces. XOver resuelve cada `href` mediante `xover.sources`. Se admiten claves registradas, nombres de templates con o sin `#` y rutas a recursos, por ejemplo `vistas/aviso.xhtml`. Sin `target`, el enlace solo carga la fuente.
+
+Al recorrer los enlaces después de analizar el HTML, XOver espera cada enlace ordinario antes de continuar. Un enlace con `async` carga y aplica su vista en cuanto está lista, sin detener el manifest. Un enlace con `defer` inicia la carga al encontrarlo y aplica su vista después de los enlaces ordinarios, en orden de declaración y antes del manifest. Si tiene ambos atributos, prevalece `async`. La lista `start` del manifest sigue siendo secuencial.
+
+Una fuente local como `#preparing` puede resolverse desde un template del HTML inicial. Las fuentes registradas tienen prioridad. El enlace compone el documento mediante `xover.dom.combine`; el contenido y el destino pertenecen al proyecto. Para renderizar una fuente después de cargar el manifest, usa la lista habitual `start`.

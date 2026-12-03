@@ -667,6 +667,30 @@ xover.init = async function () {
 		try {
 			await xover.modernize();
 			xover.dom.Observer();
+			if (document.readyState === 'loading') await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
+			const deferred = [];
+			for (const link of document.querySelectorAll('link[rel~="xover-startup"][href]')) {
+				const href = link.getAttribute('href').trim();
+				if (!href) continue;
+				const failed = error => console.error('Failed to initialize startup link:', href, error);
+				const ready = (async () => {
+					const source = xover.sources[href];
+					if (source && !source.documentElement) {
+						source.url.settings.resumable = false;
+						await source.ready;
+					}
+					return source;
+				})().catch(failed);
+				const apply = async () => {
+					const source = await ready;
+					const target = document.getElementById(link.target);
+					if (target && source?.documentElement) await xover.dom.combine(target, source.documentElement.cloneNode(true));
+				};
+				if (link.hasAttribute('async')) void apply().catch(failed);
+				else if (link.hasAttribute('defer')) deferred.push(() => apply().catch(failed));
+				else await apply().catch(failed);
+			}
+			for (const apply of deferred) await apply();
 			await xover.manifest.init();
 			Object.assign(xover.spaces, xover.manifest.spaces);
 			if (history.state) delete history.state.active;
@@ -5247,7 +5271,8 @@ xover.getSource = function (key) {
 			return source;
 		}
 	}
-	let document = xover.xml.createDocument();
+	const template = !mapped && typeof key === 'string' && window.document.getElementById(key.replace(/^#/, ''));
+	let document = xover.xml.createDocument(template instanceof HTMLTemplateElement ? template : undefined);
 	//document.observe({ childList: true });
 	self.set(manifest_key, document);
 	let source = new xover.Source(key);
@@ -5274,6 +5299,7 @@ xover.sources = new Proxy(new Map(), {
 		if (typeof self[key] === 'function') {
 			let fn = self[key].bind(self);
 			return key !== 'get' ? fn : function (...args) {
+				if (typeof args[0] === 'string') return xover.sources[args[0]];
 				let result = fn.apply(self, args);
 				if (!result) {
 					let source = new xover.Source(args[0]);
@@ -5302,8 +5328,7 @@ xover.sources = new Proxy(new Map(), {
 			}
 			key = xover.URL(key).pathname;
 		}
-		let normalized_key = xover.normalizeKey(key);
-		return xover.getSource.call(self, physicalResource ? source_key : normalized_key);
+		return xover.getSource.call(self, physicalResource ? source_key : key);
 	},
 	set: function (self, key, input) {
 		if (!key) return false;
@@ -5334,7 +5359,7 @@ xover.sources = new Proxy(new Map(), {
 		if (key.indexOf(".") != -1) {
 			key = xover.URL(key).pathname;
 		}
-		return key in self || self.has(key.toLowerCase()) || !!Object.keys(xover.manifest.sources || {}).filter(manifest_key => manifest_key[0] === '^' && key.match(new RegExp(manifest_key, "i")) || manifest_key === key).pop()
+		return key in self || self.has(key.toLowerCase()) || (document.getElementById(key.replace(/^#/, '')) instanceof HTMLTemplateElement) || !!Object.keys(xover.manifest.sources || {}).filter(manifest_key => manifest_key[0] === '^' && key.match(new RegExp(manifest_key, "i")) || manifest_key === key).pop()
 	},
 	deleteProperty: function (self, key) {
 		if (key.indexOf(".") != -1) {
