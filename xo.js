@@ -758,6 +758,7 @@ xover.init = async function () {
 		}
 	}).catch(e => {
 		this.init.status = 'error';
+		window.dispatchEvent(new CustomEvent('xover-initialization-error', { detail: e }));
 		console.error(e);
 		throw e;
 	}).finally(async () => {
@@ -830,7 +831,7 @@ xover.dom.Observer = function (target_node = window.document) {
 		let active_element = event && event.srcElement instanceof Element && event.srcElement || window.document.activeElement;
 		for (let [, handlers] of xover.listener.get('mutate') || []) {
 			for (let [selector, fn] of handlers) {
-				if (document.matches(selector)) {
+				if (typeof document.matches === 'function' && document.matches(selector)) {
 					let mutation_event = new xover.listener.Event('mutate', { document, srcElement: active_element, mutations: mutationsList }, document);
 					window.dispatchEvent(mutation_event);
 					mutationsList = (mutation_event.detail || {}).hasOwnProperty("returnValue") ? new Map(mutation_event.detail.returnValue) : mutationsList;
@@ -1220,9 +1221,12 @@ xover.init.behaviors = async function () {
 };
 
 xover.init.customComponents = async function (target = document) {
+	const descendants = target instanceof Node && typeof target.selectNodes === 'function'
+		? target.selectNodes(`.//html:*[contains(name(),"-")]`)
+		: [];
 	let custom_components = new Set([
 		...(target instanceof Element && target.localName.includes('-') ? [target] : []),
-		...target.select(`.//html:*[contains(name(),"-")]`)
+		...descendants
 	].map(el => el.localName));
 	//let behaviors = new Set(target.select(`.//html:*[@is]`).map(el => el.getAttribute("is")));
 	function cloneStylesheet(sharedStylesheet) {
@@ -1291,7 +1295,7 @@ xover.init.customComponents = async function (target = document) {
                         } else if (href.nodeType == Node.ELEMENT_NODE) {
                             stylesheets.push(href.getAttribute("href"))
                         } else {
-                            debugger
+                            console.warn('XOver: unsupported stylesheet source', { nodeType: href?.nodeType });
                         }
                     }
                     let combinedCSS = '';
@@ -1368,7 +1372,6 @@ xover.init.customComponents = async function (target = document) {
                         !this.shadowMode && this.updateSlotContent();
                         this.#composing = undefined;
                     } catch(e) {
-                        if (xover.session.debug) debugger;
                         console.error(e, this)
                         this.#composing = undefined;
                     }
@@ -1767,7 +1770,7 @@ xover.subscribers = new Structure(new Map(), {
 								ref.textContent = value;
 							}
 						} else {
-							debugger
+							console.warn('XOver: unsupported node for formula output', { nodeType: ref.nodeType });
 						}
 					}
 					let element = ref.closest("*");
@@ -2397,7 +2400,7 @@ Object.defineProperty(xover.listener, 'dispatcher', {
 			hasOldGuard = true
 		}
 		if (xover.listener.debug.matches.call(context, null, xover.listener.debugger) && !xover.listener.debug.matches.call(context, null, xover.listener.debuggerExceptions)) {
-			debugger;
+			console.debug('XOver: traced event', event.type, context);
 		}
 		let fns = xover.listener.matches(context, event.type, (event.detail || {}).tags);
 		let handlers = new Map([...fns, ...new Map((event.detail || {}).listeners)].sort((a, b) => (a[1].priority || 0) - (b[1].priority || 0)));
@@ -2523,7 +2526,7 @@ Object.defineProperty(xover.listener, 'dispatcher', {
 					event.detail.value = returnValue;
 				}
 				if (xover.listener.debug.matches.call(context, handler, xover.listener.debugger) && !xover.listener.debug.matches.call(context, handler, xover.listener.debuggerExceptions)) {
-					debugger;
+					console.debug('XOver: traced listener', event.type, handler, context);
 				}
 				let args;
 				let detail = event.detail || {};
@@ -3190,7 +3193,7 @@ Object.defineProperty(xover.Manifest.prototype, 'getSettings', {
 				}
 			} catch (e) {
 				if (xover.session.debug) {
-					debugger
+					console.debug('XOver: manifest settings lookup failed', e);
 				}
 			}
 
@@ -6105,7 +6108,7 @@ Object.defineProperty(xover.URL.prototype, 'relativeTo', {
 		} catch (e) {
 			console.log(from)
 			console.log(target)
-			debugger
+			console.debug('XOver: could not compare URL origins', e);
 		}
 		let from_pathname = URL.pathname.get.call(from);
 		let to_pathname = URL.pathname.get.call(target);
@@ -6198,7 +6201,7 @@ Object.defineProperty(xover.URL.prototype, 'pathname', {
 			return pathname.replace(/[#?].*/, '').replace(new RegExp(`^${(this.origin === 'http://localhost' ? '/' + pathname.split(/\//)[1] : '/')}${location.pathname.replace(/[^\/]+$/, "")}`), "");
 		} catch (e) {
 			console.log(pathname)
-			debugger
+			console.debug('XOver: could not resolve the local path', e);
 		}
 	}
 });
@@ -7634,7 +7637,7 @@ async function modernizeWindow(targetWindow) {
 											}
 										} catch (e) {
 											if (xover.session.debug) {
-												debugger
+												console.debug('XOver: could not resolve the XPath match', e);
 											}
 										}
 									}
@@ -7692,7 +7695,7 @@ async function modernizeWindow(targetWindow) {
 						//}
 					} catch (e) {
 						if (e.code == e.NOT_SUPPORTED_ERR && [Node.DOCUMENT_FRAGMENT_NODE].includes(context.nodeType)) {
-							debugger
+							if (xover.session.debug) console.debug('XOver: retrying XPath on the fragment children');
 							for (const node of context.children) {
 								const results = node.selectNodes(xpath, resultType)
 								if (results.length) matches = matches.concat(results);
@@ -9255,7 +9258,6 @@ async function modernizeWindow(targetWindow) {
 										xsl.documentElement.setAttributeNS("http://www.w3.org/2000/xmlns/", `xmlns:${prefix}`, namespace)
 									} else if (xsl.documentElement.attributes[`xmlns:${prefix}`].value != attr.value) {
 										console.warn(`Prefix ${attr.localName} was redefined from "${node.parentNode.getAttributeNS("http://www.w3.org/2000/xmlns/", attr.localName)}" at file "${xsl.href}" to "${attr.value}" at file "${href}" `)
-										if (xover.session.debug) debugger;
 									}
 								}
 								fragment.append(...source.documentElement.childNodes);
@@ -11469,7 +11471,7 @@ async function modernizeWindow(targetWindow) {
 						try {
 							this.append(...nodes.toArray().filter(node => ![/*Node.TEXT_NODE, */Node.DOCUMENT_TYPE_NODE].includes(node.nodeType)))
 						} catch (e) {
-							debugger
+							console.warn('XOver: could not replace document content', e);
 						}
 					}
 				}
@@ -12283,7 +12285,7 @@ async function modernizeWindow(targetWindow) {
 												removed.remove();
 												result = xml.transform(cleanedup_xsl)
 												if (cleanedup_xsl.documentElement.selectFirst(`//xsl:template/xsl:attribute[@name="xo-debug"][1]`)) {
-													debugger
+													console.debug('XOver: xo-debug marker found during transformation recovery');
 												}
 												return result;
 											} else {
@@ -14459,7 +14461,6 @@ xover.Request = function (request, ...args) {
 						////    }
 					}
 					if (args.length) {
-						if (xover.session.debug) debugger;
 						console.warn(`xover.Request.fetch: Extra arguments are being ignored`);
 					}
 					xover.requests.suspended.add(request);
@@ -14536,7 +14537,7 @@ xover.Request = function (request, ...args) {
 
 						stored_document = null;
 						try {
-							if (url.pathname === '/' && !url.search) debugger;
+							if (url.pathname === '/' && !url.search) console.debug('XOver: fetching the site root without query parameters');
 							original_response = await fetch(cloned_request, { signal });
 						} catch (e) {
 							if (e.name === 'AbortError') {
@@ -15298,13 +15299,13 @@ xover.xml.initialize = async function (target) {
 		stylesheet = xover.xml.rebuildNS.call(stylesheet, "http://www.w3.org/1999/xhtml")
 	}
 	for (let stylesheet of target.selectNodes(`xsl:stylesheet[not(xsl:template[@mode="debug:name"])]/xsl:template[1]`)) {
-		stylesheet.before(xover.xml.createNode(`<xsl:template xmlns:debug="${xover.spaces["debug"]}" priority="0" mode="debug:name" match="@*|*"><xsl:if test="position()!=1">, </xsl:if><xsl:value-of select="name()"/></xsl:template>`))
-		stylesheet.before(xover.xml.createNode(`<xsl:template xmlns:debug="${xover.spaces["debug"]}" priority="0" mode="debug:value" match="@*|*"><xsl:if test="position()!=1">, </xsl:if><xsl:value-of select="."/></xsl:template>`))
+		stylesheet.before(xover.xml.createNode(`<xsl:template xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:debug="${xover.spaces["debug"]}" priority="0" mode="debug:name" match="@*|*"><xsl:if test="position()!=1">, </xsl:if><xsl:value-of select="name()"/></xsl:template>`))
+		stylesheet.before(xover.xml.createNode(`<xsl:template xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:debug="${xover.spaces["debug"]}" priority="0" mode="debug:value" match="@*|*"><xsl:if test="position()!=1">, </xsl:if><xsl:value-of select="."/></xsl:template>`))
 	}
 	for (let file_ref of target.selectNodes(`//xsl:value-of[starts-with(@select,"file:")]`)) {
 		let param_name = file_ref.getAttribute("select").split(/:/).pop()
 		let param_value = eval(`(url.${param_name.replace(/^file:/, '').replace(/-/g, '.')})`)
-		file_ref.replaceWith(xover.xml.createNode(`<xsl:text>${param_value || ''}</xsl:text>`))
+		file_ref.replaceWith(xover.xml.createNode(`<xsl:text xmlns:xsl="http://www.w3.org/1999/XSL/Transform">${param_value || ''}</xsl:text>`))
 	}
 	//if (imports.length) {
 	const dependencies = initializingXMLDependencies.get(sourceDocument) || new Set();
@@ -20388,3 +20389,4 @@ xo.listener.on(`versionChange`, function (onAccept) {
 		onAccept(); // Triggers SKIP_WAITING
 	}
 })
+
