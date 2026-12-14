@@ -1196,9 +1196,12 @@ xover.init.behaviors = async function () {
 };
 
 xover.init.customComponents = async function (target = document) {
+	const descendants = target instanceof Node && typeof target.selectNodes === 'function'
+		? target.selectNodes(`.//html:*[contains(name(),"-")]`)
+		: [];
 	let custom_components = new Set([
 		...(target instanceof Element && target.localName.includes('-') ? [target] : []),
-		...target.select(`.//html:*[contains(name(),"-")]`)
+		...descendants
 	].map(el => el.localName));
 	//let behaviors = new Set(target.select(`.//html:*[@is]`).map(el => el.getAttribute("is")));
 	function cloneStylesheet(sharedStylesheet) {
