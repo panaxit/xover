@@ -152,3 +152,13 @@ Puedes declarar varios enlaces. XOver resuelve cada `href` mediante `xover.sourc
 Al recorrer los enlaces después de analizar el HTML, XOver espera cada enlace ordinario antes de continuar. Un enlace con `async` carga y aplica su vista en cuanto está lista, sin detener el manifest. Un enlace con `defer` inicia la carga al encontrarlo y aplica su vista después de los enlaces ordinarios, en orden de declaración y antes del manifest. Si tiene ambos atributos, prevalece `async`. La lista `start` del manifest sigue siendo secuencial.
 
 Una fuente local como `#preparing` puede resolverse desde un template del HTML inicial. Las fuentes registradas tienen prioridad. El enlace compone el documento mediante `xover.dom.combine`; el contenido y el destino pertenecen al proyecto. Para renderizar una fuente después de cargar el manifest, usa la lista habitual `start`.
+
+## Respuestas entre ventanas
+
+`xover.network.broadcast` puede responder fuera de un evento del DOM.
+La respuesta se publica en `rpc:json` y se retira tras enviarla. Si el
+evento actual procede de un `StorageEvent`, XOver evita retransmitir la
+respuesta a las otras ventanas para impedir un ciclo de mensajes.
+
+Ejecuta `node tests/network-broadcast.cjs` para comprobar la limpieza de
+la respuesta, el manejo de errores y la ausencia de ecos.

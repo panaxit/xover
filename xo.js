@@ -19135,7 +19135,7 @@ xover.storage.getKey = function (key) {
 xover.network = {}
 Object.defineProperty(xover.network, 'broadcast', {
 	value: function (package) {
-		if (event.srcEvent instanceof StorageEvent) return;
+		if (window.event?.srcEvent instanceof StorageEvent) return;
 		let json_rpc, json_rpc_params;
 		if (package instanceof Attr) {
 			json_rpc_params = { attribute: package.name, namespace: package.namespaceURI, value: package.value, target: package.parentNode.getAttribute("xo:id"), "store": (package.ownerDocument.store || {}).tag };

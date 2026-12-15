@@ -358,3 +358,4 @@ healthchecksdb
 !/tests/missing-stylesheet.cjs
 !/tests/continuation.cjs
 !/tests/body-content.cjs
+!/tests/network-broadcast.cjs
